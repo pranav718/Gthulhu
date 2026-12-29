@@ -11,6 +11,8 @@
 #include "bench.h"
 #include <rocksdb/c.h>
 
+#define KEY_STRIDE 7919ULL
+
 static rocksdb_t *db;
 static uint64_t start, nkeys, vsize;
 static double warm, dur;
@@ -69,8 +71,13 @@ static void *client(void *arg)
 				continue;
 			}
 			snprintf(key, sizeof(key), "user%016llu", (unsigned long long)(rnd(&s) % nkeys));
-			free(rocksdb_get(db, ro, key, 20, &len, &err));
+			char *value = rocksdb_get(db, ro, key, 20, &len, &err);
 			check(err);
+			if (!value) {
+				fprintf(stderr, "missing prepared key: %s\n", key);
+				exit(1);
+			}
+			rocksdb_free(value);
 		}
 		if (k >= c->nwarm)
 			c->lat[c->n++] = mono_ns() - due;
@@ -104,7 +111,15 @@ int main(int argc, char **argv)
 	}
 	warm = opt(argc, argv, "--warmup", 10);
 	dur = opt(argc, argv, "--duration", 60);
-	nkeys = opt(argc, argv, "--keys", 60000);
+	/* The prime stride must visit every key exactly once. */
+	double keys = opt(argc, argv, "--keys", 60000);
+	if (!(keys >= 1 && keys <= UINT64_MAX / KEY_STRIDE) || (uint64_t)keys != keys ||
+	    (uint64_t)keys % KEY_STRIDE == 0) {
+		fprintf(stderr, "--keys must be an integer from 1 to %llu not divisible by %llu\n",
+			UINT64_MAX / KEY_STRIDE, KEY_STRIDE);
+		return 2;
+	}
+	nkeys = (uint64_t)keys;
 	vsize = opt(argc, argv, "--value", 800);
 	if (vsize > 4096 || vsize % 8)
 		return 2;
@@ -134,7 +149,7 @@ int main(int argc, char **argv)
 
 		rocksdb_writeoptions_disable_WAL(wo, 1);
 		for (uint64_t k = 0; k < nkeys; k++)
-			put(wo, &s, k * 7919 % nkeys);
+			put(wo, &s, k * KEY_STRIDE % nkeys);
 		rocksdb_compact_range(db, NULL, 0, NULL, 0);
 		rocksdb_flushoptions_t *fo = rocksdb_flushoptions_create();
 		rocksdb_flush(db, fo, &err);

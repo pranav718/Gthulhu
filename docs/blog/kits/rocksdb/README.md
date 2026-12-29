@@ -29,7 +29,9 @@ gthulhu-bench/batch     batchburn   2 x nproc processes that never sleep
   with a 60,000-key database. A default configuration compacts in bursts.
 - The files are in `/dev/shm`: threads compete for CPU, never for a disk. On real
   storage a CPU scheduler can only affect the CPU part.
-- Every run starts from a copy of the same filled database.
+- Every run starts from a copy of the seed database for its `--keys` count.
+  The preparation stride is 7919, so multiples of 7919 would leave keys missing
+  and are rejected. A missing key during measurement invalidates the run.
 
 The arms are those of the [game server kit](../game-server), with the readers and the
 writer as the critical threads and compaction as the helpers.

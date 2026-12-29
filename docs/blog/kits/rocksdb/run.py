@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import os
 import sys
+import tempfile
 
 DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(DIR, "..", "common"))
@@ -34,11 +35,13 @@ class RocksDB:
     @staticmethod
     def prepare(a, bin_dir):
         """Every run starts from a copy of the same filled database."""
-        seed, db = f"{a.dir}/seed", f"{a.dir}/db"
+        seed, db = f"{a.dir}/seed-{a.keys}", f"{a.dir}/db"
         if not os.path.isdir(seed):
             os.makedirs(a.dir, exist_ok=True)
-            subprocess.run([f"{bin_dir}/kvstore", "--prepare", "--db", seed + ".new", "--keys", str(a.keys)], check=True)
-            os.rename(seed + ".new", seed)
+            with tempfile.TemporaryDirectory(dir=a.dir) as tmp:
+                fresh = os.path.join(tmp, "seed")
+                subprocess.run([f"{bin_dir}/kvstore", "--prepare", "--db", fresh, "--keys", str(a.keys)], check=True)
+                os.rename(fresh, seed)
         shutil.rmtree(db, ignore_errors=True)
         shutil.copytree(seed, db)
 

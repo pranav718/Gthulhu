@@ -39,6 +39,21 @@ while True:
 '''
 
 
+class Comparison(unittest.TestCase):
+    def test_invalid_measurements_do_not_count_as_wins(self):
+        with tempfile.TemporaryDirectory() as d:
+            for i, latency in enumerate([60, 60, 80, 80, 120]):
+                for arm, valid, value in (("base", True, 100), ("boost", i >= 2, latency)):
+                    resp = dict.fromkeys(("p50_us", "p99_us", "p999_us"), value)
+                    workload = {"service": {"resp": resp}, "batch": {"units_per_s": 1}}
+                    with open(f"{d}/rep{i}-{arm}.json", "w") as f:
+                        json.dump({"valid": valid, "workload": workload}, f)
+            out = subprocess.check_output([sys.executable, f"{HERE}/compare.py", "resp",
+                                           "--against", "base", "--arm", "boost", d], text=True)
+            self.assertIn("2/3 lower", out)
+            self.assertIn("=> TIE", out)
+
+
 class Harness(unittest.TestCase):
     def fake_host(self):
         tmp = tempfile.mkdtemp()
@@ -74,6 +89,19 @@ class Harness(unittest.TestCase):
         self.assertTrue(r["valid"], r["invalid_reasons"])
         self.assertEqual({t[2] for t in r["boosted_threads"]}, {"EngineCore"})
 
+    def test_llm_boosts_tokenizers_on_first_arm(self):
+        r, _, _ = self.run_kit(case="llm-serving", extra=["--boost-tokenizers"])
+        self.assertTrue(r["valid"], r["invalid_reasons"])
+        self.assertEqual({t[2] for t in r["boosted_threads"]}, {"EngineCore", "Tokenizer"})
+
+    def test_eevdf_rejects_transient_attachment(self):
+        from bench import scheduler_errors
+        before = dict(state="disabled", enable_seq="1")
+        after = dict(state="disabled", enable_seq="2")
+        self.assertFalse(list(scheduler_errors(None, before, set(), before)))
+        errors = list(scheduler_errors(None, before, set(), after))
+        self.assertIn("EEVDF", " ".join(errors))
+
     def test_upf(self):
         r, _, _ = self.run_kit(case="upf")
         self.assertTrue(r["valid"], r["invalid_reasons"])
@@ -90,6 +118,20 @@ class Harness(unittest.TestCase):
                 names = {t[2] for t in r["boosted_threads"]}
                 self.assertIn(comm, names)
                 self.assertFalse({n for n in names if n.startswith(("helper", "rocksdb"))})
+
+    @unittest.skipUnless(os.path.exists("/usr/include/rocksdb/c.h"), "needs librocksdb-dev")
+    def test_rocksdb_key_space(self):
+        with tempfile.TemporaryDirectory() as d:
+            for keys in ("16", "1024"):
+                r, _, _ = self.run_kit(arm="eevdf-solo", case="rocksdb",
+                                       extra=["--dir", d, "--keys", keys, "--writes-per-s", "10"])
+                self.assertTrue(r["valid"], r["invalid_reasons"])
+            invalid = f"{d}/invalid"
+            p = subprocess.run([f"{HERE}/bin/kvstore", "--prepare", "--db", invalid, "--keys", "7919"],
+                               capture_output=True, text=True)
+            self.assertEqual(p.returncode, 2)
+            self.assertIn("7919", p.stderr)
+            self.assertFalse(os.path.exists(invalid))
 
     def test_per_thread_hints(self):
         for arm in ("eevdf-nice", "eevdf-fifo"):

@@ -28,8 +28,7 @@ class LLM:
 
     @staticmethod
     def procs(a):
-        if a.boost_tokenizers:
-            LLM.boost_comm = r"^(EngineCore|Tokenizer)$"
+        LLM.boost_comm = r"^(EngineCore|Tokenizer)$" if a.boost_tokenizers else r"^EngineCore$"
         return [
             {"name": "engine", "group": "latency", "cmd": [
                 "llmhost", "--gpu-us", a.gpu_us, "--prep-us", a.prep_us, "--post-us", a.post_us,

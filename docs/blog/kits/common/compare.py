@@ -40,7 +40,13 @@ metrics["batch"] = value(("batch", "units_per_s"))
 
 
 def runs(d, arm):
-    return [json.load(open(f"{d}/rep{i}-{arm}.json")).get("workload") for i in range(5)]
+    result = []
+    for i in range(5):
+        with open(f"{d}/rep{i}-{arm}.json") as f:
+            run = json.load(f)
+        # Keep the repetition index even when the setup failed after measurement.
+        result.append(run["workload"] if run["valid"] else None)
+    return result
 
 
 for arm in args.against.split(","):
@@ -48,6 +54,10 @@ for arm in args.against.split(","):
     print(f"## {BOOST} against {arm}" + (f", by {args.by}" if args.by != "p99" else ""))
     for d in args.results:
         base, boost, out = runs(d, arm), runs(d, BOOST), []
+        if not any(base) or not any(boost):
+            print(f"{d}: no valid runs for one or both arms")
+            verdicts.append("inconclusive")
+            continue
         for name, f in metrics.items():
             x, y = [f(w) if w else None for w in base], [f(w) if w else None for w in boost]
             r = st.median(q for q in y if q is not None) / st.median(p for p in x if p is not None)

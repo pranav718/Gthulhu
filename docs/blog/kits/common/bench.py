@@ -215,6 +215,18 @@ def hint_lost(arm, case, pids):
     return [t for t in ts if not ok(t[0])] or (not ts and "no thread matched")
 
 
+def scheduler_errors(mode, before, seen, after):
+    for sample in seen | {tuple(sorted(after.items()))}:
+        s = dict(sample)
+        changed = s["enable_seq"] != before["enable_seq"]
+        if mode and (s["state"] != "enabled" or changed):
+            yield f"scheduler ejected or replaced during the run: {s}"
+        if not mode and (s["state"] not in ("disabled", "absent") or changed):
+            yield f"a sched_ext scheduler appeared during an EEVDF run: {s}"
+    if mode and after["nr_rejected"] != before["nr_rejected"]:
+        yield f"tasks rejected by sched_ext: {before['nr_rejected']} -> {after['nr_rejected']}"
+
+
 def run_arm(arm, case, a, ipu, prefix):
     v = a.variants.get(arm, {})
     binary, slice_us = v.get("gthulhu", a.gthulhu), v.get("slice_us", a.slice_us)
@@ -232,6 +244,8 @@ def run_arm(arm, case, a, ipu, prefix):
         write(f"{ROOT}/batch/cpu.weight", weights["batch"])
         if idle:
             write(f"{ROOT}/batch/cpu.idle", 1)
+    # Resolve the case's thread selection before the strategy server captures it.
+    procs = case.procs(a)
     try:
         if mode:
             if boost:
@@ -244,12 +258,12 @@ def run_arm(arm, case, a, ipu, prefix):
             case.prepare(a, BIN)
         begin = time.monotonic_ns() + 1_000_000_000
         common = ["--start-ns", begin, "--ipu", ipu, "--warmup", a.warmup, "--duration", a.duration]
-        for p in case.procs(a):
+        for p in procs:
             if p["group"] == "batch" and not with_batch:
                 continue
             kids[p["name"]] = start({**p, "cmd": p["cmd"] + common},
                                     not a.smoke)
-        lat = [k.pid for p in case.procs(a) if p["group"] == "latency" for k in [kids[p["name"]]]]
+        lat = [kids[p["name"]].pid for p in procs if p["group"] == "latency"]
         if server:
             server.pids = lat
 
@@ -284,15 +298,8 @@ def run_arm(arm, case, a, ipu, prefix):
                 bad(f"{name}: {e}")
         res["scx_after"] = after = scx_state()
 
-        want = "enabled" if mode else None
-        for s in seen | {tuple(sorted(after.items()))}:
-            s = dict(s)
-            if mode and (s["state"] != want or s["enable_seq"] != before["enable_seq"]):
-                bad(f"scheduler ejected or replaced during the run: {s}")
-            if not mode and s["state"] not in ("disabled", "absent"):
-                bad(f"a sched_ext scheduler appeared during an EEVDF run: {s}")
-        if mode and after["nr_rejected"] != before["nr_rejected"]:
-            bad(f"tasks rejected by sched_ext: {before['nr_rejected']} -> {after['nr_rejected']}")
+        for reason in scheduler_errors(mode, before, seen, after):
+            bad(reason)
         if gth:
             if gth.proc.poll() is not None:
                 bad(f"Gthulhu exited during the run with code {gth.proc.returncode}")
